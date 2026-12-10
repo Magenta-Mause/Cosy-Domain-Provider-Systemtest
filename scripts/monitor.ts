@@ -20,7 +20,12 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-type SuiteDef = { name: string; script: string };
+type SuiteDef = {
+  name: string;
+  script: string;
+  // Überschreibt SUITE_TIMEOUT_MS, wenn die Specs der Suite selbst mehr Zeit erlauben.
+  timeoutMs?: number;
+};
 
 // Jede Suite läuft genau die Specs, die zu ihr gehören — keine Überlappung, daher
 // keine "phantom skips" mehr im Dashboard (die `skipped`-Metrik zeigt jetzt nur
@@ -30,7 +35,11 @@ const SUITES: SuiteDef[] = [
   { name: 'default', script: 'test:staging:core' },
   { name: 'mail', script: 'test:staging:mail' },
   { name: 'mfa-ui', script: 'test:staging:mfa-ui' },
-  { name: 'stripe', script: 'test:staging:stripe' },
+  // billing-stripe.spec.ts erlaubt 420s pro Versuch (Checkout + bis zu 240s Webhook-Polling
+  // + Portal) und hat 1 Retry. Mit den globalen 5 Min wurde die Suite mitten im Test
+  // gekillt, bevor Playwright einen Report schreiben konnte (Nightly 2026-12-10:
+  // "stripe 0p / 0f / 0s", SIGTERM). 15 Min = 2 Versuche x 420s + global-setup.
+  { name: 'stripe', script: 'test:staging:stripe', timeoutMs: 15 * 60 * 1000 },
   { name: 'admin', script: 'test:staging:admin' },
   { name: 'external', script: 'test:staging:external' },
 ];
@@ -97,19 +106,23 @@ function runSuite(suite: SuiteDef): SuiteResult {
   fs.rmSync(outFile, { force: true });
 
   console.log(`\n=== Suite: ${suite.name} (npm run ${suite.script}) ===`);
-  const run = spawnSync('npm', ['run', suite.script, '--', '--reporter=json'], {
+  const timeoutMs = suite.timeoutMs ?? SUITE_TIMEOUT_MS;
+  // `line` zusätzlich zu `json`: der JSON-Report entsteht erst am Ende des Laufs und
+  // fehlt, wenn die Suite per Timeout gekillt wird. `line` druckt jeden Fehlschlag
+  // sofort ins Job-Log — so bleibt die Ursache auch nach einem Kill sichtbar.
+  const run = spawnSync('npm', ['run', suite.script, '--', '--reporter=line,json'], {
     stdio: ['ignore', 'inherit', 'inherit'],
     // SKIP_CROSSRUN_CLEANUP=1: der teure Orphan-Scan läuft zentral in runCleanup(),
     // nicht mehr in jedem Suite-global-setup/-teardown.
     env: { ...process.env, PLAYWRIGHT_JSON_OUTPUT_NAME: outFile, SKIP_CROSSRUN_CLEANUP: '1' },
-    timeout: SUITE_TIMEOUT_MS,
+    timeout: timeoutMs,
     killSignal: 'SIGTERM',
   });
 
   // spawnSync setzt bei Timeout run.error (ETIMEDOUT) und sendet killSignal -> status=null.
   if (run.error && (run.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
     console.error(
-      `!! Suite "${suite.name}" nach ${SUITE_TIMEOUT_MS / 1000}s abgebrochen (Timeout) — gilt als fehlgeschlagen.`,
+      `!! Suite "${suite.name}" nach ${timeoutMs / 1000}s abgebrochen (Timeout) — gilt als fehlgeschlagen.`,
     );
   }
 

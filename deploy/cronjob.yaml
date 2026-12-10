@@ -16,10 +16,11 @@ spec:
     spec:
       backoffLimit: 0
       # Reiner Backstop. Der Runner (scripts/monitor.ts) bricht jede Suite intern nach
-      # 5 Min ab (SUITE_TIMEOUT_MS), Worst-Case 6 Suites x 5 Min = 30 Min. Die Deadline
-      # liegt bewusst darüber (40 Min), damit der interne Timeout greift und der Lauf
-      # sauber mit Metriken endet, statt vom k8s-Kill als "Failed" zu enden.
-      activeDeadlineSeconds: 2400
+      # 5 Min ab (SUITE_TIMEOUT_MS, stripe: 15 Min). Worst-Case 5 Min Cleanup + 5 Suites
+      # x 5 Min + 15 Min = 45 Min. Die Deadline liegt bewusst darüber (55 Min), damit der
+      # interne Timeout greift und der Lauf sauber mit Metriken endet, statt vom k8s-Kill
+      # als "Failed" zu enden.
+      activeDeadlineSeconds: 3300
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
