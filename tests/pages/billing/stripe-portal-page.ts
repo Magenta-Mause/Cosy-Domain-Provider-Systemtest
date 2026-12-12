@@ -5,10 +5,10 @@ export class StripePortalPage {
 
   get cancelPlanLink() {
     return this.page
-      .getByRole('link', { name: /abonnement kündigen|cancel (plan|subscription)/i })
+      .getByRole('link', { name: /(abonnement|plan) kündigen|cancel (plan|subscription)/i })
       .or(
         this.page.getByRole('button', {
-          name: /abonnement kündigen|cancel (plan|subscription)/i,
+          name: /(abonnement|plan) kündigen|cancel (plan|subscription)/i,
         }),
       )
       .first();
@@ -17,7 +17,7 @@ export class StripePortalPage {
   get confirmCancelButton() {
     return this.page
       .getByRole('button', {
-        name: /^abonnement kündigen$|^kündigen bestätigen$|^cancel subscription$/i,
+        name: /^(abonnement|plan) kündigen$|^kündigen bestätigen$|^cancel (subscription|plan)$/i,
       })
       .last();
   }
@@ -34,12 +34,22 @@ export class StripePortalPage {
       .first();
   }
 
+  // Seit 2026-12 listet die Portal-Übersicht aktive Abos nur noch als Links; die
+  // Kündigen-Aktion steht erst auf der Detailseite des Abos.
+  get activeSubscriptionLink() {
+    return this.page
+      .getByRole('region', { name: /aktive pläne|active (plans|subscriptions)/i })
+      .getByRole('link')
+      .first();
+  }
+
   async cancelSubscription() {
+    await this.openSubscriptionDetails();
     await this.cancelPlanLink.click();
 
-    // Nach dem Klick wechselt Stripe die Seite ("Kündigung bestätigen") und blendet
-    // das Grund-Modal ein — beides braucht einige Sekunden. Erst darauf warten,
-    // sonst läuft die Schleife unten ins Leere.
+    // Nach dem Klick wechselt Stripe die Seite ("Kündigung bestätigen" bzw. seit 2026-12
+    // "Ihre Änderungen überprüfen") und blendet ggf. das Grund-Modal ein — beides
+    // braucht einige Sekunden. Erst darauf warten, sonst läuft die Schleife unten ins Leere.
     const reasonPrompt = this.page
       .getByText(/option auswählen|select (a )?(reason|option)|warum sie gehen|why.*leaving/i)
       .filter({ visible: true })
@@ -53,6 +63,8 @@ export class StripePortalPage {
     // Reason-Select + "Weiter zur Kündigung") und eine finale Bestätigung
     // ("Abonnement kündigen"). Solange das Grund-Modal offen ist, überdeckt es den
     // Bestätigen-Button. Beide Schritte geduldig abarbeiten, bis der Hinweis kommt.
+    // Seit 2026-12 ist der Grund optional (Radio-Gruppe neben "Plan kündigen") —
+    // dann bestätigt die Schleife direkt.
     for (let step = 0; step < 6; step++) {
       if (await this.cancellationNotice.isVisible({ timeout: 1_000 }).catch(() => false)) {
         return;
@@ -81,6 +93,19 @@ export class StripePortalPage {
       // Nichts aktionierbar — dem UI Zeit geben statt sofort abzubrechen.
       await this.page.waitForTimeout(1_500);
     }
+  }
+
+  /** Von der Übersicht auf die Abo-Detailseite wechseln, falls die Kündigen-Aktion dort liegt. */
+  private async openSubscriptionDetails(): Promise<void> {
+    await this.cancelPlanLink
+      .or(this.activeSubscriptionLink)
+      .first()
+      .waitFor({ state: 'visible', timeout: 30_000 });
+    if (await this.cancelPlanLink.isVisible()) return;
+
+    await this.activeSubscriptionLink.click();
+    await this.page.waitForURL(/\/subscriptions\//, { timeout: 30_000 });
+    await this.cancelPlanLink.waitFor({ state: 'visible', timeout: 30_000 });
   }
 
   /**
